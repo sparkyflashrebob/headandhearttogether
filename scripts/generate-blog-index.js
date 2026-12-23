@@ -17,6 +17,81 @@ if (!fs.existsSync(blogDir)) {
 const files = fs.readdirSync(postsDir);
 const posts = [];
 
+function parseFrontmatter(commentContent) {
+    const rawLines = commentContent.replace(/\r\n/g, '\n').split('\n');
+    const blocks = [];
+
+    for (const line of rawLines) {
+        const keyMatch = line.match(/^([a-zA-Z0-9_-]+):(?:\s*(.*))?$/);
+        if (keyMatch && !/^\s/.test(line)) {
+            blocks.push({
+                key: keyMatch[1].trim().toLowerCase(),
+                lines: [keyMatch[2] !== undefined ? keyMatch[2].trim() : '']
+            });
+        } else if (blocks.length > 0 && (/^\s+/.test(line) || line.trim() === '')) {
+            blocks[blocks.length - 1].lines.push(line.trim());
+        }
+    }
+
+    const result = {};
+    for (const block of blocks) {
+        const nonEmpty = block.lines.filter(l => l.length > 0);
+        if (nonEmpty.length === 0) {
+            result[block.key] = '';
+            continue;
+        }
+
+        const first = nonEmpty[0];
+        let value = '';
+        if (first === '>-' || first === '>' || first === '|-' || first === '|') {
+            // Folded / literal YAML block scalar
+            value = nonEmpty.slice(1).join(' ').trim();
+        } else if (nonEmpty.every(l => l.startsWith('- '))) {
+            // YAML list items
+            value = nonEmpty.map(l => l.slice(2).trim()).join(', ');
+        } else {
+            // Single-line or wrapped quoted/unquoted scalar
+            value = nonEmpty
+                .map(l => l.replace(/\s*\\$/, '').trim())
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+            value = value.substring(1, value.length - 1).trim();
+        }
+        result[block.key] = value;
+    }
+    return result;
+}
+
+function extractExcerpt(bodyHtml) {
+    const pMatches = bodyHtml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi);
+    for (const match of pMatches) {
+        const text = match[1]
+            .replace(/<[^>]*>/g, '')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (text.length > 0) {
+            if (text.length > 160) {
+                return text.substring(0, 160).trim() + '...';
+            }
+            return text;
+        }
+    }
+    return '';
+}
+
+function escapeHtmlAttr(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
 files.forEach(file => {
     if (!file.endsWith('.html')) return;
     if (file === 'index.html') return; // ignore index list if any
@@ -27,7 +102,7 @@ files.forEach(file => {
     let title = file.replace('.html', '').replace(/-/g, ' ');
     let date = '';
     let tags = [];
-    let image = 'images/blog/image-1.png'; // default fallback image
+    let image = 'images/blog/image.png'; // default fallback image
     let excerpt = '';
     let discussionLink = '';
 
@@ -38,44 +113,36 @@ files.forEach(file => {
             const commentContent = cleanContent.substring(4, endCommentIdx).trim();
             const bodyHtml = cleanContent.substring(endCommentIdx + 3).trim();
 
-            // Extract excerpt from the first paragraph
-            const pMatch = bodyHtml.match(/<p>(.*?)<\/p>/);
-            if (pMatch) {
-                excerpt = pMatch[1].replace(/<[^>]*>/g, '').substring(0, 160).trim();
-                if (pMatch[1].replace(/<[^>]*>/g, '').length > 160) {
-                    excerpt += '...';
-                }
-            }
+            // Extract excerpt from the first non-empty paragraph
+            excerpt = extractExcerpt(bodyHtml);
 
             // Extract image if present in the body
-            const imgMatch = bodyHtml.match(/<img[^>]+src="([^">]+)"/);
+            const imgMatch = bodyHtml.match(/<img[^>]+src="([^">]+)"/i);
             if (imgMatch) {
                 image = imgMatch[1].replace(/^(\/|\.\.\/)+/, '');
             }
 
-            // Parse metadata lines
-            const lines = commentContent.split('\n');
-            lines.forEach(line => {
-                const colonIdx = line.indexOf(':');
-                if (colonIdx !== -1) {
-                    const key = line.substring(0, colonIdx).trim().toLowerCase();
-                    let value = line.substring(colonIdx + 1).trim();
-                    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-                        value = value.substring(1, value.length - 1);
-                    }
-                    if (key === 'title') {
-                        title = value;
-                    } else if (key === 'date') {
-                        date = value;
-                    } else if (key === 'tags') {
-                        tags = value.split(',').map(t => t.trim()).filter(t => t.length > 0);
-                    } else if (key === 'discussion_link') {
-                        discussionLink = value;
-                    }
-                }
-            });
+            // Parse metadata (supporting multi-line YAML scalars, lists, and wrapped quotes)
+            const meta = parseFrontmatter(commentContent);
+            if (meta.title) {
+                title = meta.title;
+            }
+            if (meta.date) {
+                date = meta.date;
+            }
+            if (meta.tags) {
+                tags = meta.tags
+                    .split(',')
+                    .map(t => t.replace(/^#/, '').trim())
+                    .filter(t => t.length > 0);
+            }
+            if (meta.discussion_link) {
+                discussionLink = meta.discussion_link;
+            }
 
             // Write compiled redirect/OG HTML to blogDir!
+            const safeTitleAttr = escapeHtmlAttr(title);
+            const safeExcerptAttr = escapeHtmlAttr(excerpt || 'Read our latest blog post reflection.');
             const compiledHtml = `<!--
 title: ${title}
 date: ${date || '2026-07-12'}
@@ -86,11 +153,11 @@ discussion_link: ${discussionLink}
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>${title} - Head & Heart Together</title>
+    <title>${safeTitleAttr} - Head &amp; Heart Together</title>
     
     <!-- Open Graph/Facebook Sharing Meta Tags -->
-    <meta property="og:title" content="${title}">
-    <meta property="og:description" content="${excerpt || 'Read our latest blog post reflection.'}">
+    <meta property="og:title" content="${safeTitleAttr}">
+    <meta property="og:description" content="${safeExcerptAttr}">
     <meta property="og:image" content="https://headhearttogether.com/${image}">
     <meta property="og:url" content="https://headhearttogether.com/blog/${file}">
     <meta property="og:type" content="article">
@@ -99,8 +166,8 @@ discussion_link: ${discussionLink}
     {
       "@context": "https://schema.org",
       "@type": "BlogPosting",
-      "headline": "${title.replace(/"/g, '\\"')}",
-      "description": "${(excerpt || 'Read our latest blog post reflection.').replace(/"/g, '\\"')}",
+      "headline": ${JSON.stringify(title)},
+      "description": ${JSON.stringify(excerpt || 'Read our latest blog post reflection.')},
       "image": "https://headhearttogether.com/${image}",
       "url": "https://headhearttogether.com/blog/${file}",
       "datePublished": "${date || '2026-07-12'}",

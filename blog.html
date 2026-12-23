@@ -408,11 +408,12 @@
                     // Adapt link based on protocol (offline file:// points directly to HTML)
                     const postLink = isFileProtocol ? `blog/${post.slug}.html` : `blog.html?post=${post.slug}`;
 
+                    const safeAltTitle = String(post.title || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                     const card = document.createElement('article');
                     card.className = 'article-card';
                     card.innerHTML = `
                         <div class="article-image-box">
-                            <img src="${post.image}" alt="${post.title}" class="article-img">
+                            <img src="${post.image}" alt="${safeAltTitle}" class="article-img">
                         </div>
                         <div class="article-content">
                             <span class="article-cat">${primaryCategory}</span>
@@ -575,24 +576,42 @@
                                             bodyHtml = rawBody;
                                         }
 
-                                        const lines = commentContent.split('\n');
-                                        lines.forEach(line => {
-                                            const colonIdx = line.indexOf(':');
-                                            if (colonIdx !== -1) {
-                                                const key = line.substring(0, colonIdx).trim().toLowerCase();
-                                                let value = line.substring(colonIdx + 1).trim();
-                                                if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-                                                    value = value.substring(1, value.length - 1);
-                                                }
-                                                if (key === 'title') {
-                                                    title = value;
-                                                } else if (key === 'date') {
-                                                    dateText = value;
-                                                } else if (key === 'tags') {
-                                                    tags = value.split(',').map(t => t.trim()).filter(t => t.length > 0);
-                                                } else if (key === 'discussion_link') {
-                                                    discussionLink = value;
-                                                }
+                                        const rawLines = commentContent.replace(/\r\n/g, '\n').split('\n');
+                                        const blocks = [];
+                                        rawLines.forEach(line => {
+                                            const keyMatch = line.match(/^([a-zA-Z0-9_-]+):(?:\s*(.*))?$/);
+                                            if (keyMatch && !/^\s/.test(line)) {
+                                                blocks.push({
+                                                    key: keyMatch[1].trim().toLowerCase(),
+                                                    lines: [keyMatch[2] !== undefined ? keyMatch[2].trim() : '']
+                                                });
+                                            } else if (blocks.length > 0 && (/^\s+/.test(line) || line.trim() === '')) {
+                                                blocks[blocks.length - 1].lines.push(line.trim());
+                                            }
+                                        });
+                                        blocks.forEach(block => {
+                                            const nonEmpty = block.lines.filter(l => l.length > 0);
+                                            if (nonEmpty.length === 0) return;
+                                            const first = nonEmpty[0];
+                                            let value = '';
+                                            if (first === '>-' || first === '>' || first === '|-' || first === '|') {
+                                                value = nonEmpty.slice(1).join(' ').trim();
+                                            } else if (nonEmpty.every(l => l.startsWith('- '))) {
+                                                value = nonEmpty.map(l => l.slice(2).trim()).join(', ');
+                                            } else {
+                                                value = nonEmpty.map(l => l.replace(/\s*\\$/, '').trim()).join(' ').replace(/\s+/g, ' ').trim();
+                                            }
+                                            if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+                                                value = value.substring(1, value.length - 1).trim();
+                                            }
+                                            if (block.key === 'title') {
+                                                title = value;
+                                            } else if (block.key === 'date') {
+                                                dateText = value;
+                                            } else if (block.key === 'tags') {
+                                                tags = value.split(',').map(t => t.replace(/^#/, '').trim()).filter(t => t.length > 0);
+                                            } else if (block.key === 'discussion_link') {
+                                                discussionLink = value;
                                             }
                                         });
                                     }

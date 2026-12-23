@@ -102,7 +102,7 @@ files.forEach(file => {
     let title = file.replace('.html', '').replace(/-/g, ' ');
     let date = '';
     let tags = [];
-    let image = 'images/blog/image.png'; // default fallback image
+    let image = 'images/Head and Heart Together logo V3 Full background.png'; // default fallback image
     let excerpt = '';
     let discussionLink = '';
 
